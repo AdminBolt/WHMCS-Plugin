@@ -4,8 +4,9 @@
  * Shared hosting: an empty Hosting Account ID is recovered only from the one
  * panel account with the service's domain and username. Scenario: Create for "shopb"
  * failed (username taken by another customer's "shopb"), so the service has
- * no ID; no command may touch the other customer's account. Every command that
- * acts on the account also checks the account's username.
+ * no ID; no command may touch the other customer's account. A match that another
+ * service on the same panel already uses is refused. Every command that acts on
+ * the account also checks the account's username.
  * Run: php tests/SharedAccountLookupTest.php
  */
 
@@ -133,5 +134,86 @@ foreach($commands as $name => $class)
     $result = with_api(new $class($own), $api)->execute();
     check(($result === 'success' || ($result['success'] ?? false) === true) && $api->endpoints() === $expected[$name], "$name with the stored ID: " . json_encode($api->endpoints()));
 }
+
+// 8. Service #110 has no ID, and its domain and username match panel account 11. Who else stores that ID decides:
+//    the reader answers like the database, with the services of the servers the module asks about.
+$old = array_replace($service, ['serviceid' => 110, 'domain' => 'a.com', 'username' => 'aaa', 'serverid' => 1, 'serverhostname' => 'panel.example.test']);
+$account = ['id' => 11, 'username' => 'aaa', 'domain' => 'a.com', 'hosting_plan_id' => 2];
+$database = fn(array $services) => function(string $table, array $wheres, string $operation) use ($services, $fieldExists) {
+    if($table === 'tblservers' && $operation === 'get')
+    {
+        return [
+            (object) ['id' => 1, 'hostname' => 'panel.example.test'],
+            (object) ['id' => 2, 'hostname' => ' Panel.Example.test'],
+            (object) ['id' => 3, 'hostname' => 'other-panel.example.test'],
+        ];
+    }
+    if($table === 'tblcustomfieldsvalues' && $operation === 'get')
+    {
+        check($wheres['tblcustomfields.type'] === 'product' && $wheres['tblcustomfields.fieldname'] === 'hostingAccountId|%', 'only the Hosting Account ID field is read: ' . json_encode($wheres));
+
+        return array_map(fn(array $row) => (object) $row, array_values(array_filter($services, fn(array $row) => in_array($row['server'], $wheres['tblhosting.server'][1]))));
+    }
+    return $fieldExists($table, $wheres, $operation);
+};
+$stored = fn(array $row = []) => $row + ['id' => 101, 'server' => 1, 'domainstatus' => 'Active', 'value' => '11'];
+
+// 8a. The live service #101 stores ID 11: every command on #110, Terminate too, names #101, reads the list only and saves nothing.
+foreach($commands as $name => $class)
+{
+    Capsule::reset();
+    Capsule::$reader = $database([$stored()]);
+    $api = $panel([$account]);
+    $error = (string) error_of(fn() => with_api(new $class($old), $api)->execute());
+    check(str_contains($error, 'service #101 ') && str_contains($error, 'hosting account ID 11') && str_contains($error, 'Nothing was changed'), "$name names the service that uses the account: $error");
+    check($api->endpoints() === ['GET /api/hosting-accounts'], "$name does not touch the live account: " . json_encode($api->endpoints()));
+    check(Capsule::$writes === [], "$name saves no ID of a used account");
+}
+
+// 8b. Every status but Terminated counts, and so do another server entry of the same panel and a value typed with spaces.
+$using = [
+    'Suspended' => ['domainstatus' => 'Suspended'],
+    'Pending' => ['domainstatus' => 'Pending'],
+    'Cancelled' => ['domainstatus' => 'Cancelled'],
+    'Fraud' => ['domainstatus' => 'Fraud'],
+    'Completed' => ['domainstatus' => 'Completed'],
+    'a second server entry with the same hostname' => ['server' => 2],
+    'a value with spaces' => ['value' => ' 11 '],
+];
+foreach($using as $label => $row)
+{
+    Capsule::reset();
+    Capsule::$reader = $database([$stored($row)]);
+    $api = $panel([$account]);
+    $error = (string) error_of(fn() => with_api(new TerminateAccount($old), $api)->execute());
+    check(str_contains($error, 'service #101 ') && $api->endpoints() === ['GET /api/hosting-accounts'] && Capsule::$writes === [], "refused, account used by: $label: $error");
+}
+
+// 8c. Nobody else uses the account: recovered, saved and used as before.
+$free = [
+    'no other service' => [],
+    'a terminated service' => [$stored(['domainstatus' => 'Terminated'])],
+    'the same ID on another panel' => [$stored(['server' => 3])],
+    'another ID on the same panel' => [$stored(['value' => '111']), $stored(['id' => 102, 'value' => ''])],
+    'the service itself' => [$stored(['id' => 110])],
+];
+foreach($free as $label => $services)
+{
+    Capsule::reset();
+    Capsule::$reader = $database($services);
+    $api = $panel([$account]);
+    $error = error_of(fn() => with_api(new TerminateAccount($old), $api)->execute());
+    check($error === null && $api->endpoints() === ['GET /api/hosting-accounts', 'GET /api/hosting-accounts/11', 'DELETE /api/hosting-accounts/11'], "recovered and used with $label: $error " . json_encode($api->endpoints()));
+    check(Capsule::$writes === [['insert', 'tblcustomfieldsvalues', [], ['fieldid' => 88, 'relid' => 110, 'value' => '11']]], "recovered ID saved with $label: " . json_encode(Capsule::$writes));
+}
+
+// 8d. The check itself fails: nothing is saved or sent.
+Capsule::reset();
+Capsule::$reader = function(string $table) {
+    throw new Exception('database gone');
+};
+$api = $panel([$account]);
+$error = error_of(fn() => with_api(new TerminateAccount($old), $api)->execute());
+check($error === 'database gone' && $api->endpoints() === ['GET /api/hosting-accounts'] && Capsule::$writes === [], 'an unreadable database stops the command: ' . $error);
 
 tests_done();
