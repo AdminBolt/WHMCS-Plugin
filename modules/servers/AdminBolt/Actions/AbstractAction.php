@@ -280,8 +280,8 @@ abstract class AbstractAction
     }
 
     /**
-     * Hosting account IDs are local to each panel, and WHMCS can have several
-     * server entries for one panel: those with the same hostname.
+     * Hosting account and reseller IDs are local to each panel, and WHMCS can
+     * have several server entries for one panel: those with the same hostname.
      */
     private function serverIdsOfSamePanel(): array
     {
@@ -384,6 +384,41 @@ abstract class AbstractAction
         $this->verifiedReseller = isset($reseller['username']) ? $reseller : (array) ($reseller['reseller'] ?? $reseller['data'] ?? []);
 
         return $resellerId;
+    }
+
+    /**
+     * Fails when another service on the same panel that is not terminated
+     * stores this reseller ID. Modules before 0.0.4 looked the reseller up by
+     * username or e-mail and could store a live service's reseller on an old
+     * service; Terminate on the old one would delete the live customer's
+     * reseller with all its hosting accounts.
+     */
+    protected function assertResellerNotUsed(int $resellerId): void
+    {
+        $services = Capsule::table('tblcustomfieldsvalues')
+            ->join('tblcustomfields', 'tblcustomfieldsvalues.fieldid', '=', 'tblcustomfields.id')
+            ->join('tblhosting', 'tblcustomfieldsvalues.relid', '=', 'tblhosting.id')
+            ->where('tblcustomfields.type', '=', 'product')
+            ->where('tblcustomfields.fieldname', 'LIKE', 'resellerId|%')
+            ->whereIn('tblhosting.server', $this->serverIdsOfSamePanel())
+            ->get(['tblhosting.id', 'tblhosting.domainstatus', 'tblcustomfieldsvalues.value']);
+
+        foreach($services as $service)
+        {
+            if((int) $service->value === $resellerId
+                && (int) $service->id !== (int) ($this->params['serviceid'] ?? 0)
+                && $service->domainstatus !== 'Terminated')
+            {
+                throw new Exception(sprintf(
+                    "The command was stopped because service #%d (%s) also uses reseller ID %d. Nothing was changed. If the reseller belongs to service #%d, clear the Reseller ID field of this service and change its status in WHMCS by hand; if it belongs to this service, clear the Reseller ID field of service #%d and run the command again.",
+                    $service->id,
+                    $service->domainstatus,
+                    $resellerId,
+                    $service->id,
+                    $service->id
+                ));
+            }
+        }
     }
 
     protected function extractList(mixed $response): array
