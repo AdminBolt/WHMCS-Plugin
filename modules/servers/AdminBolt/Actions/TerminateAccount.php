@@ -26,6 +26,7 @@ class TerminateAccount extends AbstractAction
     public function resellerExecute(): string
     {
         $resellerId = $this->getVerifiedResellerId();
+        $this->assertResellerNotUsed($resellerId);
 
         $api = $this->getApiInstance();
 
