@@ -491,6 +491,59 @@ $html = mover_page(['step' => 'run', 'plan' => mover_fingerprint($html)]);
 check(str_contains($html, 'Run #2 moved 1 services') && (int) $row('tblhosting', 109)['packageid'] === $copyOf[1] && mover_values(109) == ['hostingAccountId' => '19'], 'the second run moves it to the copy of the first run');
 check($row('mod_adminboltmover_runs', 1)['journal'] === '' && error_of(fn() => Mover::undo(1)) === 'Only the last run can be undone, and only once. Nothing was changed.', 'only the last run can be undone, and older server passwords are not kept');
 
+// --- An account another service already uses -------------------------------
+
+/** What the preview says about a service: its row without the tags. */
+$previewRow = fn(string $html, int $serviceId): string => preg_match('/<tr><td>#' . $serviceId . '<\/td>.*?<\/tr>/s', $html, $m) ? strip_tags($m[0]) : '';
+$secondRun = fn(): string => mover_page(['step' => 'products', 'server' => 1, 'hostname' => '', 'port' => '', 'apikey' => '', 'apisecret' => '']) . mover_page(MOVER_CHOICES);
+$runFirst = fn() => mover_page(['step' => 'run', 'plan' => mover_fingerprint(mover_page(MOVER_CHOICES))]);
+
+foreach([
+    'a second run, with a cancelled service of the same account' => [101, 110, 11, function () use ($runFirst): void {
+        Capsule::table('tblhosting')->where('id', 110)->update(['domainstatus' => 'Cancelled']);
+        $runFirst();
+    }],
+    'a second run, when the moved service has another domain by now' => [101, 110, 11, function () use ($runFirst): void {
+        Capsule::table('tblhosting')->where('id', 110)->update(['domainstatus' => 'Cancelled']);
+        $runFirst();
+        Capsule::table('tblhosting')->where('id', 101)->update(['domain' => 'renamed.com']);
+    }],
+    'a second run, with a cancelled service of the same reseller' => [106, 107, 21, function () use ($runFirst): void {
+        Capsule::table('tblhosting')->where('id', 107)->update(['domainstatus' => 'Cancelled', 'username' => 'resone']);
+        $runFirst();
+    }],
+    'a service switched by hand, without a stored ID' => [101, 110, 11, function (): void {
+        Capsule::table('tblhosting')->where('id', 110)->update(['domainstatus' => 'Cancelled']);
+        Capsule::table('tblhosting')->where('id', 101)->update(['packageid' => 6]);
+    }],
+    'a service of another module' => [101, 110, 11, function (): void {
+        Capsule::table('tblhosting')->where('id', 110)->update(['domainstatus' => 'Cancelled']);
+        Capsule::table('tblhosting')->where('id', 101)->update(['packageid' => 7]);
+    }],
+    'a service on another server entry of the same panel' => [101, 110, 11, function (): void {
+        Capsule::table('tblhosting')->where('id', 110)->update(['domainstatus' => 'Cancelled']);
+        mover_insert('tblservers', [3 => ['name' => 'Three', 'type' => 'AdminBolt', 'hostname' => 'ONE.example.com', 'active' => 0]]);
+        Capsule::table('tblhosting')->where('id', 101)->update(['packageid' => 6, 'server' => 3]);
+    }],
+] as $what => [$holder, $other, $accountId, $change])
+{
+    mover_preview();
+    $change();
+    $holderBefore = (array) $row('tblhosting', $holder);
+    $html = Capsule::table('tblservers')->where('id', 1)->first()->type === 'AdminBolt' ? $secondRun() : mover_page(MOVER_CONNECTION) . mover_page(MOVER_CHOICES);
+    check(str_contains($previewRow($html, $other), "Not moved-Services #$holder, #$other match the same account"), "$what: service #$other is not offered the account of #$holder");
+    $otherProduct = $row('tblhosting', $other)['packageid'];
+    mover_page(['step' => 'run', 'plan' => mover_fingerprint($html)]);
+    check($row('tblhosting', $other)['packageid'] === $otherProduct && !in_array((string) $accountId, mover_values($other), true) && (array) $row('tblhosting', $holder) === $holderBefore, "$what: the run changes neither of them");
+}
+
+// A terminated service has given its account up, also when its ID is still stored.
+mover_preview();
+$runFirst();
+Capsule::table('tblhosting')->where('id', 101)->update(['domainstatus' => 'Terminated']);
+Capsule::table('tblhosting')->where('id', 110)->update(['domainstatus' => 'Active']);
+check(str_contains($previewRow($secondRun(), 110), 'Account ID 11'), 'the account of a terminated service can go to the service that uses it now');
+
 // --- Undo ------------------------------------------------------------------
 
 /** The tables without the run log and the numbers of re-created rows. */

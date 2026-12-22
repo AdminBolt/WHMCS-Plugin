@@ -279,41 +279,51 @@ class Planner
     }
 
     /**
-     * The panel account or reseller of each service that is not terminated,
-     * or the reason why there is none.
+     * The panel account or reseller of each cPanel service that is not
+     * terminated, or the reason why there is none. An account that several
+     * services use goes to the only active or suspended one of them; when
+     * that one is already on another module, no service gets it. Otherwise
+     * Terminate on an old service would delete the account of a live one.
      *
      * @return array<int, array{id?: int, reason?: string, email?: string}>
      */
     private function matches(): array
     {
+        $services = $this->services + $this->servicesOfSamePanel();
+        $storedIds = $this->storedIds($services);
         $matches = [];
         $claims = [];
 
-        foreach($this->services as $serviceId => $service)
+        foreach($services as $serviceId => $service)
         {
-            $product = $this->products[(int) $service['packageid']] ?? null;
-
-            if(!$product || $product['servertype'] !== 'cpanel' || $service['domainstatus'] === 'Terminated')
+            if($service['domainstatus'] === 'Terminated')
             {
                 continue;
             }
 
-            $kind = self::kind($product);
-            $matches[$serviceId] = $this->match($kind, trim((string) $service['username']), trim((string) $service['domain']));
+            $product = $this->products[(int) $service['packageid']] ?? null;
+            $kind = $product ? self::kind($product) : 'hosting';
+            $match = $this->match($kind, trim((string) $service['username']), trim((string) $service['domain']));
 
-            if(isset($matches[$serviceId]['id']))
+            foreach(array_unique(array_filter([$match['id'] ?? 0, $storedIds[$serviceId] ?? 0])) as $accountId)
             {
-                $claims[$kind . $matches[$serviceId]['id']][] = $serviceId;
+                $claims[$kind . $accountId][] = $serviceId;
+            }
+
+            if($product && $product['servertype'] === 'cpanel' && isset($this->services[$serviceId]))
+            {
+                $matches[$serviceId] = $match;
             }
         }
 
         foreach(array_filter($claims, fn(array $ids) => count($ids) > 1) as $serviceIds)
         {
-            $live = array_filter($serviceIds, fn(int $id) => in_array($this->services[$id]['domainstatus'], ['Active', 'Suspended'], true));
+            sort($serviceIds);
+            $live = array_filter($serviceIds, fn(int $id) => in_array($services[$id]['domainstatus'], ['Active', 'Suspended'], true));
 
             foreach($serviceIds as $serviceId)
             {
-                if(count($live) !== 1 || !in_array($serviceId, $live, true))
+                if(isset($matches[$serviceId]) && (count($live) !== 1 || !in_array($serviceId, $live, true)))
                 {
                     $matches[$serviceId] = ['reason' => 'Services #' . implode(', #', $serviceIds) . ' match the same account'];
                 }
@@ -321,6 +331,53 @@ class Planner
         }
 
         return $matches;
+    }
+
+    /** The services of other server entries with the same hostname: they are never moved, but use accounts of the same panel. */
+    private function servicesOfSamePanel(): array
+    {
+        $hostname = trim((string) ($this->input['hostname'] ?? $this->server['hostname']));
+        $serverIds = [];
+
+        foreach(Db::rows(Capsule::table('tblservers')) as $server)
+        {
+            if($server['id'] != $this->server['id'] && strcasecmp(trim((string) $server['hostname']), $hostname) === 0)
+            {
+                $serverIds[] = $server['id'];
+            }
+        }
+
+        return Db::rowsById(Capsule::table('tblhosting')->whereIn('server', $serverIds)->orderBy('id'));
+    }
+
+    /** @return array<int, int> the account or reseller ID stored on services that use the AdminBolt module, by service ID */
+    private function storedIds(array $services): array
+    {
+        $fields = [];
+
+        foreach(Db::rows(Capsule::table('tblcustomfields')->where('type', 'product')->orderBy('id')) as $field)
+        {
+            $product = $this->products[(int) $field['relid']] ?? null;
+
+            if($product && $product['servertype'] === 'AdminBolt' && trim(explode('|', (string) $field['fieldname'])[0]) === self::ID_FIELDS[self::kind($product)]['name'])
+            {
+                $fields[(int) $field['id']] = (int) $product['id'];
+            }
+        }
+
+        $ids = [];
+
+        foreach(Db::rows(Capsule::table('tblcustomfieldsvalues')->whereIn('fieldid', array_keys($fields))) as $value)
+        {
+            $service = $services[(int) $value['relid']] ?? null;
+
+            if($service && (int) $service['packageid'] === $fields[(int) $value['fieldid']])
+            {
+                $ids[(int) $value['relid']] = (int) $value['value'];
+            }
+        }
+
+        return $ids;
     }
 
     /** The rule of the module itself: domain and user name for an account, user name for a reseller, and exactly one match. */

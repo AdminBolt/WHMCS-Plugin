@@ -63,7 +63,7 @@ After a cPanel server is converted in place to AdminBolt, or its accounts are mi
 
 What to know:
 
-* A hosting service is matched by domain and user name, a reseller service by user name, and only when exactly one account or reseller on the server matches. Check a reseller marked in the preview because its e-mail address differs from the client's. Services without a match and terminated services stay as they are; correct them and run the addon again for the same server.
+* A hosting service is matched by domain and user name, a reseller service by user name, and only when exactly one account or reseller on the server matches. Check a reseller marked in the preview because its e-mail address differs from the client's. Services without a match and terminated services stay as they are; correct them and run the addon again for the same server. When several services use the same account, only the one that is active or suspended can get it, and none when that one was already moved.
 * Services on other servers, and the original products, are not changed. Amounts, due dates and statuses of the services are not written.
 * A copy keeps the name, prices, configurable options, custom fields, downloads, translations, addons, upgrade paths and promotions of the original. It is hidden from the order form; clear **Hidden** on the product to sell it. Its server group holds AdminBolt servers only.
 * A copy does not keep usage billing metrics, bundles, cross-sell recommendations and module event actions, or the cPanel module settings other than the plan and SSH access. An existing AdminBolt product is not changed, and the preview lists what it lacks.
