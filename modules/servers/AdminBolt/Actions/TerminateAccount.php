@@ -190,6 +190,10 @@ class TerminateAccount extends AbstractAction
     {
         $hostingAccountId = $this->getVerifiedHostingAccountId();
 
+        // A stored ID skips the lookup and its check, but an older module
+        // version may have stored a live service's account on an old one.
+        $this->assertAccountNotUsed($hostingAccountId);
+
         $api = $this->getApiInstance();
         $api->delete('/api/hosting-accounts/' . $hostingAccountId);
 
