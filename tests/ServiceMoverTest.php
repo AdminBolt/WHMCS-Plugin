@@ -591,6 +591,12 @@ foreach([
     check(str_contains($html, 'Something changed since the preview') && str_contains($html, '<h2>Preview</h2>') && $database->dump() === $dump, "a change of $what after the preview stops the run and shows a new preview");
 }
 
+mover_preview();
+$html = mover_page(['mode' => [5 => 'skip'] + MOVER_CHOICES['mode']] + MOVER_CHOICES);
+check(str_contains($html, 'The upgrade path to &quot;Enterprise&quot; is not copied'), 'the preview names an upgrade path that is left out');
+mover_page(['step' => 'run', 'plan' => mover_fingerprint($html)]);
+check($upgrades((int) $row('tblhosting', 104)['packageid']) === [] && $upgrades(2) === [5], 'no copy can be upgraded to a product that stays on the cPanel module');
+
 [$database] = mover_preview();
 mover_insert('tblservers', [3 => ['name' => 'Three', 'type' => 'AdminBolt', 'active' => 1]]);
 mover_page(['step' => 'run', 'plan' => mover_fingerprint(mover_page(MOVER_CHOICES))]);
