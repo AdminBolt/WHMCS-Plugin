@@ -2,6 +2,8 @@
 
 namespace ModulesGarden\AdminBolt\Actions;
 
+use ModulesGarden\AdminBolt\Api\ApiException;
+
 class ChangePassword extends AbstractAction
 {
     public function resellerExecute(): string
@@ -9,15 +11,25 @@ class ChangePassword extends AbstractAction
         $resellerId = $this->getVerifiedResellerId();
 
         $api = $this->getApiInstance();
+        $endpoint = '/api/resellers/' . $resellerId;
+        $password = ['password' => $this->params['password']];
+        $identityFields = array_flip(['name', 'username', 'email']);
 
-        $existing = $this->verifiedReseller;
+        try
+        {
+            $api->put($endpoint, $password);
+        }
+        catch(ApiException $e)
+        {
+            // Only a panel that requires these fields on update reports one that was not sent.
+            if($e->getHttpCode() !== 422 || !array_intersect_key((array) ($e->getResponseBody()['errors'] ?? []), $identityFields))
+            {
+                throw $e;
+            }
 
-        $api->put('/api/resellers/' . $resellerId, [
-            'name' => $this->params['clientsdetails']['fullname'] ?? ($existing['name'] ?? ''),
-            'username' => $this->params['username'] ?? ($existing['username'] ?? ''),
-            'email' => $this->params['clientsdetails']['email'] ?? ($existing['email'] ?? ''),
-            'password' => $this->params['password'],
-        ]);
+            // It gets the panel's own values: the WHMCS client's would overwrite them.
+            $api->put($endpoint, array_intersect_key($this->verifiedReseller, $identityFields) + $password);
+        }
 
         return 'success';
     }
