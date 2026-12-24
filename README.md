@@ -70,7 +70,7 @@ What to know:
 * While other cPanel products still use a server group with the moved server, WHMCS can place their new orders on it. The preview names these groups; take the server out of them.
 * Nothing is changed in the panel. **Change Package** on a moved service applies the plan and the SSH setting of its new product.
 
-The last run can be undone on the same page. The services get their previous products and custom fields back, the server its previous settings, and the copies are deleted; billing changes made after the run stay. The undo is refused, with the reason, when something would break, for example when a new service uses a copy.
+The last run can be undone on the same page. The services get their previous products and custom fields back, the server its previous settings, and the copies are deleted; billing changes made after the run stay. The undo is refused, with the reason, when something would break, for example when a new service uses a copy, or when a service with an AdminBolt product was transferred to the server after the run.
 
 ## Client Area
 
