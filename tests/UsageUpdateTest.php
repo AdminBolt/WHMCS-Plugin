@@ -109,7 +109,7 @@ $current = ['id' => 1, 'packageid' => 4, 'productid' => 4, 'value' => '42'];
 $cases = [
     'previous product first' => [[$previous, $current], ['GET /api/hosting-accounts/42/usage-details']],
     'current product first' => [[$current, $previous], ['GET /api/hosting-accounts/42/usage-details']],
-    'no ID for the current product, as before' => [[$previous, ['value' => ''] + $current], ['GET /api/hosting-accounts/11/usage-details']],
+    'no ID for the current product' => [[$previous, ['value' => ''] + $current], ['GET /api/hosting-accounts/11/usage-details']],
     'no ID at all' => [[['value' => ''] + $previous, ['value' => ''] + $current], []],
 ];
 foreach($cases as $label => [$rows, $expected])

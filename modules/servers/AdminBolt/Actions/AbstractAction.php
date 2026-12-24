@@ -215,9 +215,10 @@ abstract class AbstractAction
         }
 
         $api = $this->getApiInstance();
+        $accounts = $this->extractList($api->get('/api/hosting-accounts'));
         $matches = [];
 
-        foreach($this->extractList($api->get('/api/hosting-accounts')) as $account)
+        foreach($accounts as $account)
         {
             if(!is_array($account) || !isset($account['id']))
             {
@@ -241,7 +242,7 @@ abstract class AbstractAction
             ));
         }
 
-        $this->assertAccountNotUsed($matches[0]);
+        $this->assertAccountNotUsed($matches[0], $accounts);
         $this->saveCustomFieldValue('hostingAccountId', $matches[0]);
 
         return $matches[0];
@@ -251,19 +252,34 @@ abstract class AbstractAction
      * Fails when another service on the same panel that is not terminated
      * already stores this hosting account ID: an old service can have the
      * domain and username of a live one, and Terminate on it would delete the
-     * live customer's account.
+     * live customer's account. $accounts is the panel's account list: only an
+     * account with the other service's own username proves that the service no
+     * longer uses the ID in its previous product's field.
      */
-    private function assertAccountNotUsed(int $hostingAccountId): void
+    private function assertAccountNotUsed(int $hostingAccountId, array $accounts): void
     {
+        $usernames = [];
+
+        foreach($accounts as $account)
+        {
+            if(is_array($account) && isset($account['id']))
+            {
+                $usernames[(int) $account['id']] = trim((string) ($account['username'] ?? ''));
+            }
+        }
+
+        $ownsAccount = fn(object $service) => ($usernames[(int) $service->value] ?? '') !== ''
+            && strcasecmp($usernames[(int) $service->value], trim((string) $service->username)) === 0;
+
         $services = Capsule::table('tblcustomfieldsvalues')
             ->join('tblcustomfields', 'tblcustomfieldsvalues.fieldid', '=', 'tblcustomfields.id')
             ->join('tblhosting', 'tblcustomfieldsvalues.relid', '=', 'tblhosting.id')
             ->where('tblcustomfields.type', '=', 'product')
             ->where('tblcustomfields.fieldname', 'LIKE', 'hostingAccountId|%')
             ->whereIn('tblhosting.server', $this->serverIdsOfSamePanel())
-            ->get(['tblhosting.id', 'tblhosting.domainstatus', 'tblhosting.packageid', 'tblcustomfields.relid as productid', 'tblcustomfieldsvalues.value']);
+            ->get(['tblhosting.id', 'tblhosting.domainstatus', 'tblhosting.username', 'tblhosting.packageid', 'tblcustomfields.relid as productid', 'tblcustomfieldsvalues.value']);
 
-        foreach(self::withoutObsoleteIds($services) as $service)
+        foreach(self::withoutObsoleteIds($services, $ownsAccount) as $service)
         {
             if((int) $service->value === $hostingAccountId
                 && (int) $service->id !== (int) ($this->params['serviceid'] ?? 0)
@@ -302,13 +318,14 @@ abstract class AbstractAction
     /**
      * Custom fields belong to a product, so after a product change a service
      * can keep an ID in the field of its previous product. That ID is obsolete
-     * once the field of the current product has one. Without a current ID it
+     * once the field of the current product has a valid one. Until then it
      * stays, because the service may still use that account.
      *
      * @param iterable<object> $rows field values with the service's id and packageid, and the field's product as productid
+     * @param callable(object): bool $isValid whether the ID in a row of the current product can be relied on
      * @return list<object>
      */
-    protected static function withoutObsoleteIds(iterable $rows): array
+    protected static function withoutObsoleteIds(iterable $rows, callable $isValid): array
     {
         $rows = [...$rows];
         $isCurrent = fn(object $row) => (int) $row->productid === (int) $row->packageid;
@@ -316,7 +333,7 @@ abstract class AbstractAction
 
         foreach($rows as $row)
         {
-            if($isCurrent($row) && (int) $row->value > 0)
+            if($isCurrent($row) && $isValid($row))
             {
                 $hasCurrentId[(int) $row->id] = true;
             }

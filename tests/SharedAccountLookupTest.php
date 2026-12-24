@@ -153,7 +153,7 @@ $database = fn(array $services) => function(string $table, array $wheres, string
         check($wheres['tblcustomfields.type'] === 'product' && $wheres['tblcustomfields.fieldname'] === 'hostingAccountId|%', 'only the Hosting Account ID field is read: ' . json_encode($wheres));
 
         // Unless a case says otherwise, the ID is in the field of the service's current product.
-        return array_map(fn(array $row) => (object) ($row + ['packageid' => 3, 'productid' => 3]), array_values(array_filter($services, fn(array $row) => in_array($row['server'], $wheres['tblhosting.server'][1]))));
+        return array_map(fn(array $row) => (object) ($row + ['packageid' => 3, 'productid' => 3, 'username' => 'moved']), array_values(array_filter($services, fn(array $row) => in_array($row['server'], $wheres['tblhosting.server'][1]))));
     }
     return $fieldExists($table, $wheres, $operation);
 };
@@ -190,7 +190,8 @@ foreach($using as $label => $row)
     check(str_contains($error, 'service #101 ') && $api->endpoints() === ['GET /api/hosting-accounts'] && Capsule::$writes === [], "refused, account used by: $label: $error");
 }
 
-// 8c. Nobody else uses the account: recovered, saved and used as before.
+// 8c. Nobody else uses the account: recovered, saved and used as before. #101 has account 42 now.
+$newAccount = ['id' => 42, 'username' => 'Moved', 'domain' => 'moved.example.test'];
 $free = [
     'no other service' => [],
     'a terminated service' => [$stored(['domainstatus' => 'Terminated'])],
@@ -204,15 +205,21 @@ foreach($free as $label => $services)
 {
     Capsule::reset();
     Capsule::$reader = $database($services);
-    $api = $panel([$account]);
+    $api = $panel([$account, $newAccount]);
     $error = error_of(fn() => with_api(new TerminateAccount($old), $api)->execute());
     check($error === null && $api->endpoints() === ['GET /api/hosting-accounts', 'GET /api/hosting-accounts/11', 'DELETE /api/hosting-accounts/11'], "recovered and used with $label: $error " . json_encode($api->endpoints()));
     check(Capsule::$writes === [['insert', 'tblcustomfieldsvalues', [], ['fieldid' => 88, 'relid' => 110, 'value' => '11']]], "recovered ID saved with $label: " . json_encode(Capsule::$writes));
 }
 
-// 8d. After a product change, the ID in the previous product's field still counts while the current product's
-//     field has none, and another service's current ID does not make it obsolete.
+// 8d. After a product change, the ID in the previous product's field still counts until the current product's
+//     field has the ID of an account that is the service's own: one on the panel with the service's username.
+$both = fn(string $current, array $row = []) => [$stored($row + ['packageid' => 4]), $stored($row + ['packageid' => 4, 'productid' => 4, 'value' => $current])];
 $moved = [
+    'the current ID is of a deleted account' => $both('99'),
+    'the current ID is of another customer\'s account' => $both('42', ['username' => 'aaa']),
+    'the service has no username' => $both('42', ['username' => '']),
+    'the current ID is of an account without a username' => $both('43', ['username' => '']),
+    'the current value is not an ID' => $both('x'),
     'no field value for the current product' => [$stored(['packageid' => 4])],
     'an empty value for the current product' => [$stored(['packageid' => 4]), $stored(['packageid' => 4, 'productid' => 4, 'value' => ''])],
     'a current ID on another service only' => [$stored(['packageid' => 4]), $stored(['id' => 102, 'value' => '42'])],
@@ -223,7 +230,7 @@ foreach($moved as $label => $services)
 {
     Capsule::reset();
     Capsule::$reader = $database($services);
-    $api = $panel([$account]);
+    $api = $panel([$account, $newAccount, ['id' => 43, 'username' => '']]);
     $error = (string) error_of(fn() => with_api(new TerminateAccount($old), $api)->execute());
     check(str_contains($error, 'service #101 ') && $api->endpoints() === ['GET /api/hosting-accounts'] && Capsule::$writes === [], "refused after a product change, $label: $error");
 }

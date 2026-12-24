@@ -71,9 +71,11 @@ class UsageUpdate extends AbstractAction
             ->where('tblcustomfieldsvalues.relid', '=', $serviceId)
             ->get(['tblhosting.id', 'tblhosting.packageid', 'tblcustomfields.relid as productid', 'tblcustomfieldsvalues.value']);
 
-        foreach(self::withoutObsoleteIds($storedIds) as $storedId)
+        $isId = fn(object $row) => is_numeric($row->value) && (int) $row->value > 0;
+
+        foreach(self::withoutObsoleteIds($storedIds, $isId) as $storedId)
         {
-            if(is_numeric($storedId->value) && (int) $storedId->value > 0)
+            if($isId($storedId))
             {
                 return (int) $storedId->value;
             }
