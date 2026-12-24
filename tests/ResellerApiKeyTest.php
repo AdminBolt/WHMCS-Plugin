@@ -102,7 +102,7 @@ Capsule::$reader = function(string $table, array $wheres, string $operation) {
     {
         return [(object) ['id' => 70]];
     }
-    return $table === 'tblcustomfieldsvalues' ? (object) ['value' => '5'] : null;
+    return $table === 'tblcustomfieldsvalues' ? [(object) ['id' => 70, 'packageid' => 3, 'productid' => 3, 'value' => '5']] : null;
 };
 $api = $panel();
 with_api(new UsageUpdate(['serverid' => 1]), $api)->execute();

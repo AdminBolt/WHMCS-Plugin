@@ -152,7 +152,8 @@ $database = fn(array $services) => function(string $table, array $wheres, string
     {
         check($wheres['tblcustomfields.type'] === 'product' && $wheres['tblcustomfields.fieldname'] === 'hostingAccountId|%', 'only the Hosting Account ID field is read: ' . json_encode($wheres));
 
-        return array_map(fn(array $row) => (object) $row, array_values(array_filter($services, fn(array $row) => in_array($row['server'], $wheres['tblhosting.server'][1]))));
+        // Unless a case says otherwise, the ID is in the field of the service's current product.
+        return array_map(fn(array $row) => (object) ($row + ['packageid' => 3, 'productid' => 3]), array_values(array_filter($services, fn(array $row) => in_array($row['server'], $wheres['tblhosting.server'][1]))));
     }
     return $fieldExists($table, $wheres, $operation);
 };
@@ -196,6 +197,8 @@ $free = [
     'the same ID on another panel' => [$stored(['server' => 3])],
     'another ID on the same panel' => [$stored(['value' => '111']), $stored(['id' => 102, 'value' => ''])],
     'the service itself' => [$stored(['id' => 110])],
+    'an obsolete ID of a previous product' => [$stored(['packageid' => 4]), $stored(['packageid' => 4, 'productid' => 4, 'value' => '42'])],
+    'an obsolete ID of a previous product, read last' => [$stored(['packageid' => 4, 'productid' => 4, 'value' => '42']), $stored(['packageid' => 4])],
 ];
 foreach($free as $label => $services)
 {
@@ -207,7 +210,25 @@ foreach($free as $label => $services)
     check(Capsule::$writes === [['insert', 'tblcustomfieldsvalues', [], ['fieldid' => 88, 'relid' => 110, 'value' => '11']]], "recovered ID saved with $label: " . json_encode(Capsule::$writes));
 }
 
-// 8d. The check itself fails: nothing is saved or sent.
+// 8d. After a product change, the ID in the previous product's field still counts while the current product's
+//     field has none, and another service's current ID does not make it obsolete.
+$moved = [
+    'no field value for the current product' => [$stored(['packageid' => 4])],
+    'an empty value for the current product' => [$stored(['packageid' => 4]), $stored(['packageid' => 4, 'productid' => 4, 'value' => ''])],
+    'a current ID on another service only' => [$stored(['packageid' => 4]), $stored(['id' => 102, 'value' => '42'])],
+    'the same ID in both fields' => [$stored(['packageid' => 4]), $stored(['packageid' => 4, 'productid' => 4])],
+    'the ID in the current field, another in the previous one' => [$stored(['packageid' => 4, 'value' => '42']), $stored(['packageid' => 4, 'productid' => 4])],
+];
+foreach($moved as $label => $services)
+{
+    Capsule::reset();
+    Capsule::$reader = $database($services);
+    $api = $panel([$account]);
+    $error = (string) error_of(fn() => with_api(new TerminateAccount($old), $api)->execute());
+    check(str_contains($error, 'service #101 ') && $api->endpoints() === ['GET /api/hosting-accounts'] && Capsule::$writes === [], "refused after a product change, $label: $error");
+}
+
+// 8e. The check itself fails: nothing is saved or sent.
 Capsule::reset();
 Capsule::$reader = function(string $table) {
     throw new Exception('database gone');

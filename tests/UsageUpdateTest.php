@@ -23,9 +23,10 @@ Capsule::$reader = function(string $table, array $wheres, string $operation) {
     {
         return [(object) ['id' => 1], (object) ['id' => 2], (object) ['id' => 3]];
     }
-    if($table === 'tblcustomfieldsvalues' && $operation === 'first')
+    if($table === 'tblcustomfieldsvalues' && $operation === 'get')
     {
-        return (object) ['value' => (string) (100 + $wheres['tblcustomfieldsvalues.relid'])];
+        $serviceId = $wheres['tblcustomfieldsvalues.relid'];
+        return [(object) ['id' => $serviceId, 'packageid' => 3, 'productid' => 3, 'value' => (string) (100 + $serviceId)]];
     }
     return null;
 };
@@ -85,9 +86,10 @@ Capsule::$reader = function(string $table, array $wheres, string $operation) use
         }
         return $rows;
     }
-    if($table === 'tblcustomfieldsvalues' && $operation === 'first')
+    if($table === 'tblcustomfieldsvalues' && $operation === 'get')
     {
-        return (object) ['value' => (string) (100 + $wheres['tblcustomfieldsvalues.relid'])];
+        $serviceId = $wheres['tblcustomfieldsvalues.relid'];
+        return [(object) ['id' => $serviceId, 'packageid' => 3, 'productid' => 3, 'value' => (string) (100 + $serviceId)]];
     }
     return null;
 };
@@ -99,5 +101,24 @@ check($api->endpoints() === [
     'GET /api/hosting-accounts/102/usage-details',
 ], 'only the Active and Suspended services asked: ' . json_encode($api->endpoints()));
 check($GLOBALS['moduleLog'] === [], 'nothing logged');
+
+// 4. After a product change the previous product's field can still hold an ID, maybe of an account another
+//    service has now. The usage is read from the ID in the current product's field, in any row order.
+$previous = ['id' => 1, 'packageid' => 4, 'productid' => 3, 'value' => '11'];
+$current = ['id' => 1, 'packageid' => 4, 'productid' => 4, 'value' => '42'];
+$cases = [
+    'previous product first' => [[$previous, $current], ['GET /api/hosting-accounts/42/usage-details']],
+    'current product first' => [[$current, $previous], ['GET /api/hosting-accounts/42/usage-details']],
+    'no ID for the current product, as before' => [[$previous, ['value' => ''] + $current], ['GET /api/hosting-accounts/11/usage-details']],
+    'no ID at all' => [[['value' => ''] + $previous, ['value' => ''] + $current], []],
+];
+foreach($cases as $label => [$rows, $expected])
+{
+    tests_reset();
+    Capsule::$reader = fn(string $table) => array_map(fn(array $row) => (object) $row, $table === 'tblhosting' ? [['id' => 1]] : $rows);
+    $api = new TestApi(fn() => ['usageDetails' => ['diskUsage' => 1, 'totalDiskUsage' => 2, 'bandwidth' => 3, 'totalBandwidth' => 4]]);
+    with_api(new UsageUpdate(['serverid' => 1]), $api)->execute();
+    check($api->endpoints() === $expected && $GLOBALS['moduleLog'] === [], "usage after a product change, $label: " . json_encode([$api->endpoints(), $GLOBALS['moduleLog']]));
+}
 
 tests_done();

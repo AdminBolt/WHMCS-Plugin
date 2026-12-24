@@ -261,9 +261,9 @@ abstract class AbstractAction
             ->where('tblcustomfields.type', '=', 'product')
             ->where('tblcustomfields.fieldname', 'LIKE', 'hostingAccountId|%')
             ->whereIn('tblhosting.server', $this->serverIdsOfSamePanel())
-            ->get(['tblhosting.id', 'tblhosting.domainstatus', 'tblcustomfieldsvalues.value']);
+            ->get(['tblhosting.id', 'tblhosting.domainstatus', 'tblhosting.packageid', 'tblcustomfields.relid as productid', 'tblcustomfieldsvalues.value']);
 
-        foreach($services as $service)
+        foreach(self::withoutObsoleteIds($services) as $service)
         {
             if((int) $service->value === $hostingAccountId
                 && (int) $service->id !== (int) ($this->params['serviceid'] ?? 0)
@@ -297,6 +297,32 @@ abstract class AbstractAction
         }
 
         return array_values(array_unique($serverIds));
+    }
+
+    /**
+     * Custom fields belong to a product, so after a product change a service
+     * can keep an ID in the field of its previous product. That ID is obsolete
+     * once the field of the current product has one. Without a current ID it
+     * stays, because the service may still use that account.
+     *
+     * @param iterable<object> $rows field values with the service's id and packageid, and the field's product as productid
+     * @return list<object>
+     */
+    protected static function withoutObsoleteIds(iterable $rows): array
+    {
+        $rows = [...$rows];
+        $isCurrent = fn(object $row) => (int) $row->productid === (int) $row->packageid;
+        $hasCurrentId = [];
+
+        foreach($rows as $row)
+        {
+            if($isCurrent($row) && (int) $row->value > 0)
+            {
+                $hasCurrentId[(int) $row->id] = true;
+            }
+        }
+
+        return array_values(array_filter($rows, fn(object $row) => $isCurrent($row) || !isset($hasCurrentId[(int) $row->id])));
     }
 
     /**
