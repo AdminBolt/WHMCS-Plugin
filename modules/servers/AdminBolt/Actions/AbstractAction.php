@@ -16,6 +16,11 @@ abstract class AbstractAction
      */
     protected array $verifiedReseller = [];
 
+    /**
+     * The panel's hosting accounts, once getHostingAccountId() has read them.
+     */
+    private array $panelAccounts = [];
+
     public function __construct(
         protected array $params = []
     ) {}
@@ -215,10 +220,10 @@ abstract class AbstractAction
         }
 
         $api = $this->getApiInstance();
-        $accounts = $this->extractList($api->get('/api/hosting-accounts'));
+        $this->panelAccounts = $this->extractList($api->get('/api/hosting-accounts'));
         $matches = [];
 
-        foreach($accounts as $account)
+        foreach($this->panelAccounts as $account)
         {
             if(!is_array($account) || !isset($account['id']))
             {
@@ -242,7 +247,7 @@ abstract class AbstractAction
             ));
         }
 
-        $this->assertAccountNotUsed($matches[0], $accounts);
+        $this->assertAccountNotUsed($matches[0]);
         $this->saveCustomFieldValue('hostingAccountId', $matches[0]);
 
         return $matches[0];
@@ -252,25 +257,10 @@ abstract class AbstractAction
      * Fails when another service on the same panel that is not terminated
      * already stores this hosting account ID: an old service can have the
      * domain and username of a live one, and Terminate on it would delete the
-     * live customer's account. $accounts is the panel's account list: only an
-     * account with the other service's own username proves that the service no
-     * longer uses the ID in its previous product's field.
+     * live customer's account.
      */
-    private function assertAccountNotUsed(int $hostingAccountId, array $accounts): void
+    private function assertAccountNotUsed(int $hostingAccountId): void
     {
-        $usernames = [];
-
-        foreach($accounts as $account)
-        {
-            if(is_array($account) && isset($account['id']))
-            {
-                $usernames[(int) $account['id']] = trim((string) ($account['username'] ?? ''));
-            }
-        }
-
-        $ownsAccount = fn(object $service) => ($usernames[(int) $service->value] ?? '') !== ''
-            && strcasecmp($usernames[(int) $service->value], trim((string) $service->username)) === 0;
-
         $services = Capsule::table('tblcustomfieldsvalues')
             ->join('tblcustomfields', 'tblcustomfieldsvalues.fieldid', '=', 'tblcustomfields.id')
             ->join('tblhosting', 'tblcustomfieldsvalues.relid', '=', 'tblhosting.id')
@@ -279,7 +269,7 @@ abstract class AbstractAction
             ->whereIn('tblhosting.server', $this->serverIdsOfSamePanel())
             ->get(['tblhosting.id', 'tblhosting.domainstatus', 'tblhosting.username', 'tblhosting.packageid', 'tblcustomfields.relid as productid', 'tblcustomfieldsvalues.value']);
 
-        foreach(self::withoutObsoleteIds($services, $ownsAccount) as $service)
+        foreach(self::withoutObsoleteIds($services, fn(object $row) => $this->storesOwnAccount($row)) as $service)
         {
             if((int) $service->value === $hostingAccountId
                 && (int) $service->id !== (int) ($this->params['serviceid'] ?? 0)
@@ -313,6 +303,26 @@ abstract class AbstractAction
         }
 
         return array_values(array_unique($serverIds));
+    }
+
+    /**
+     * Whether the ID stored on the service is of a panel account with the
+     * service's username. An ID of a deleted account or of another customer's
+     * is not, and neither is any ID while the panel's accounts are not read.
+     */
+    private function storesOwnAccount(object $service): bool
+    {
+        $username = trim((string) $service->username);
+
+        foreach($this->panelAccounts as $account)
+        {
+            if(is_array($account) && (int) ($account['id'] ?? 0) === (int) $service->value)
+            {
+                return $username !== '' && strcasecmp(trim((string) ($account['username'] ?? '')), $username) === 0;
+            }
+        }
+
+        return false;
     }
 
     /**
