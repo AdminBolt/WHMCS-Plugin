@@ -16,6 +16,11 @@ abstract class AbstractAction
      */
     protected array $verifiedReseller = [];
 
+    /**
+     * The panel's hosting accounts, once getHostingAccountId() has read them.
+     */
+    private array $panelAccounts = [];
+
     public function __construct(
         protected array $params = []
     ) {}
@@ -215,9 +220,10 @@ abstract class AbstractAction
         }
 
         $api = $this->getApiInstance();
+        $this->panelAccounts = $this->extractList($api->get('/api/hosting-accounts'));
         $matches = [];
 
-        foreach($this->extractList($api->get('/api/hosting-accounts')) as $account)
+        foreach($this->panelAccounts as $account)
         {
             if(!is_array($account) || !isset($account['id']))
             {
@@ -261,9 +267,9 @@ abstract class AbstractAction
             ->where('tblcustomfields.type', '=', 'product')
             ->where('tblcustomfields.fieldname', 'LIKE', 'hostingAccountId|%')
             ->whereIn('tblhosting.server', $this->serverIdsOfSamePanel())
-            ->get(['tblhosting.id', 'tblhosting.domainstatus', 'tblcustomfieldsvalues.value']);
+            ->get(['tblhosting.id', 'tblhosting.domainstatus', 'tblhosting.username', 'tblhosting.packageid', 'tblcustomfields.relid as productid', 'tblcustomfieldsvalues.value']);
 
-        foreach($services as $service)
+        foreach(self::withoutObsoleteIds($services, fn(object $row) => $this->storesOwnAccount($row)) as $service)
         {
             if((int) $service->value === $hostingAccountId
                 && (int) $service->id !== (int) ($this->params['serviceid'] ?? 0)
@@ -297,6 +303,53 @@ abstract class AbstractAction
         }
 
         return array_values(array_unique($serverIds));
+    }
+
+    /**
+     * Whether the ID stored on the service is of a panel account with the
+     * service's username. An ID of a deleted account or of another customer's
+     * is not, and neither is any ID while the panel's accounts are not read.
+     */
+    private function storesOwnAccount(object $service): bool
+    {
+        $username = trim((string) $service->username);
+
+        foreach($this->panelAccounts as $account)
+        {
+            if(is_array($account) && (int) ($account['id'] ?? 0) === (int) $service->value)
+            {
+                return $username !== '' && strcasecmp(trim((string) ($account['username'] ?? '')), $username) === 0;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Custom fields belong to a product, so after a product change a service
+     * can keep an ID in the field of its previous product. That ID is obsolete
+     * once the field of the current product has a valid one. Until then it
+     * stays, because the service may still use that account.
+     *
+     * @param iterable<object> $rows field values with the service's id and packageid, and the field's product as productid
+     * @param callable(object): bool $isValid whether the ID in a row of the current product can be relied on
+     * @return list<object>
+     */
+    protected static function withoutObsoleteIds(iterable $rows, callable $isValid): array
+    {
+        $rows = [...$rows];
+        $isCurrent = fn(object $row) => (int) $row->productid === (int) $row->packageid;
+        $hasCurrentId = [];
+
+        foreach($rows as $row)
+        {
+            if($isCurrent($row) && $isValid($row))
+            {
+                $hasCurrentId[(int) $row->id] = true;
+            }
+        }
+
+        return array_values(array_filter($rows, fn(object $row) => $isCurrent($row) || !isset($hasCurrentId[(int) $row->id])));
     }
 
     /**

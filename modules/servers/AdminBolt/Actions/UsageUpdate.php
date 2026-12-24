@@ -63,17 +63,24 @@ class UsageUpdate extends AbstractAction
 
     protected function getStoredHostingAccountId(int $serviceId): ?int
     {
-        $customField = Capsule::table('tblcustomfieldsvalues')
+        $storedIds = Capsule::table('tblcustomfieldsvalues')
             ->join('tblcustomfields', 'tblcustomfieldsvalues.fieldid', '=', 'tblcustomfields.id')
+            ->join('tblhosting', 'tblcustomfieldsvalues.relid', '=', 'tblhosting.id')
             ->where('tblcustomfields.type', '=', 'product')
             ->where('tblcustomfields.fieldname', 'LIKE', 'hostingAccountId|%')
             ->where('tblcustomfieldsvalues.relid', '=', $serviceId)
-            ->first([
-                'tblcustomfieldsvalues.value'
-            ]);
+            ->get(['tblhosting.id', 'tblhosting.packageid', 'tblcustomfields.relid as productid', 'tblcustomfieldsvalues.value']);
 
-        return $customField && is_numeric($customField->value)
-            ? (int) $customField->value
-            : null;
+        $isId = fn(object $row) => is_numeric($row->value) && (int) $row->value > 0;
+
+        foreach(self::withoutObsoleteIds($storedIds, $isId) as $storedId)
+        {
+            if($isId($storedId))
+            {
+                return (int) $storedId->value;
+            }
+        }
+
+        return null;
     }
 }
