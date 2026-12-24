@@ -60,6 +60,7 @@ class Mover
             'field_moves' => [],
             'services' => [],
             'last_service' => (int) Capsule::table('tblhosting')->max('id'),
+            'adminbolt_services' => array_keys(self::adminBoltServices($serverId)),
         ];
 
         if($plan['server']['after'])
@@ -325,11 +326,16 @@ class Mover
 
         if(isset($journal['server']['type']))
         {
-            foreach(Db::rows(Capsule::table('tblhosting')->where('server', $serverId)->where('id', '>', $journal['last_service'])) as $service)
+            // Those that were there before the run had the cPanel settings then too.
+            $added = array_diff_key(self::adminBoltServices($serverId), array_flip($journal['adminbolt_services'] ?? []), $journal['services']);
+
+            foreach($added as $serviceId => $service)
             {
-                if(($products[$service['packageid']] ?? '') === 'AdminBolt' && !in_array((int) $service['packageid'], $copies, true))
+                if(!in_array((int) $service['packageid'], $copies, true))
                 {
-                    $conflicts[] = 'Service #' . $service['id'] . ' was created on the server with the AdminBolt module.';
+                    $conflicts[] = $serviceId > $journal['last_service']
+                        ? 'Service #' . $serviceId . ' was created on the server with the AdminBolt module.'
+                        : 'Service #' . $serviceId . ' came to the server or to the AdminBolt module after the run; give it another server or product first.';
                 }
             }
         }
@@ -343,6 +349,14 @@ class Mover
         }
 
         return array_values(array_unique($conflicts));
+    }
+
+    /** @return array<int, array> the services of the server whose product uses the AdminBolt module, by ID */
+    private static function adminBoltServices(int $serverId): array
+    {
+        $productIds = array_column(Db::rows(Capsule::table('tblproducts')->where('servertype', 'AdminBolt')), 'id');
+
+        return Db::rowsById(Capsule::table('tblhosting')->where('server', $serverId)->whereIn('packageid', $productIds)->orderBy('id'));
     }
 
     private static function restore(int $serverId, array $journal): void

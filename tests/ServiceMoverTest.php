@@ -570,17 +570,27 @@ foreach([
     'a moved service has another product' => [fn() => Capsule::table('tblhosting')->where('id', 101)->update(['packageid' => 7]), 'Service #101 has another product'],
     'a new service uses a copy' => [fn() => mover_insert('tblhosting', [200 => ['packageid' => $row('tblhosting', 101)['packageid'], 'server' => 1]]), 'Service #200 uses the product'],
     'a new service was created on the server' => [fn() => mover_insert('tblhosting', [201 => ['packageid' => 6, 'server' => 1]]), 'Service #201 was created on the server'],
+    'an older AdminBolt service was transferred to the server' => [fn() => Capsule::table('tblhosting')->where('id', 90)->update(['server' => 1]), 'Service #90 came to the server or to the AdminBolt module after the run'],
+    'a service that was not moved got an AdminBolt product by hand' => [fn() => Capsule::table('tblhosting')->where('id', 109)->update(['packageid' => 6]), 'Service #109 came to the server or to the AdminBolt module after the run'],
     'an upgrade to a copy is pending' => [fn() => mover_insert('tblupgrades', [2 => ['type' => 'package', 'relid' => 101, 'newvalue' => $row('tblhosting', 104)['packageid'] . ',monthly', 'status' => 'Pending']]), 'A pending upgrade of service #101'],
     'an old product was deleted' => [fn() => Capsule::table('tblproducts')->where('id', 1)->delete(), 'The old product #1 was deleted'],
     'the server was switched back by hand' => [fn() => Capsule::table('tblservers')->where('id', 1)->update(['type' => 'cpanel']), 'The server was deleted or uses another module'],
 ] as $what => [$change, $message])
 {
-    [$database, , $preview] = mover_preview();
-    mover_page(['step' => 'run', 'plan' => mover_fingerprint($preview)]);
+    [$database] = mover_preview();
+    mover_insert('tblhosting', [90 => ['packageid' => 6, 'server' => 2, 'domainstatus' => 'Active']]);
+    mover_page(['step' => 'run', 'plan' => mover_fingerprint(mover_page(MOVER_CHOICES))]);
     $change();
     $dump = $database->dump();
     check(str_contains((string) error_of(fn() => Mover::undo(1)), $message) && $database->dump() === $dump, "the undo is refused, and changes nothing, when $what");
 }
+
+// Services that do not depend on the settings the undo takes back do not stop it.
+[$database] = mover_preview();
+mover_insert('tblhosting', [90 => ['packageid' => 6, 'server' => 1, 'domainstatus' => 'Active'], 91 => ['packageid' => 1, 'server' => 2, 'domainstatus' => 'Active']]);
+mover_page(['step' => 'run', 'plan' => mover_fingerprint(mover_page(MOVER_CHOICES))]);
+Capsule::table('tblhosting')->where('id', 91)->update(['server' => 1]);
+check(error_of(fn() => Mover::undo(1)) === null && $row('tblservers', 1)['type'] === 'cpanel', 'an AdminBolt service that was on the server before the run, and a cPanel service transferred to it later, do not stop the undo');
 
 // --- Errors in the middle --------------------------------------------------
 
