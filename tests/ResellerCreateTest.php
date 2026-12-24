@@ -50,14 +50,15 @@ check(with_api(new CreateAccount($params), $api)->execute() === 'success', 'crea
 check(Capsule::$writes === [['insert', 'tblcustomfieldsvalues', [], ['fieldid' => 77, 'relid' => 52, 'value' => '42']]], 'ID stored in a new field value: ' . json_encode(Capsule::$writes));
 
 // 4. Second reseller for a client who already has one on this panel (AB-2585):
-// the panel refuses the e-mail; the message says why and what to do.
+// an older panel refuses the e-mail; the message says why and what to do.
 tests_reset();
 $api = new TestApi(function() {
     throw new ApiException('API error (HTTP 422)', 422, ['message' => 'The email has already been taken.', 'errors' => ['email' => ['The email has already been taken.']]]);
 });
 $error = (string) error_of(fn() => with_api(new CreateAccount($params), $api)->execute());
 check(str_contains($error, 'already has a reseller with the e-mail client@example.test'), 'names the e-mail: ' . $error);
-check(str_contains($error, 'Nothing was created') && str_contains($error, 'one reseller per AdminBolt server'), 'says nothing was created and the rule');
+check(str_contains($error, 'Nothing was created') && str_contains($error, 'does not let two resellers share an e-mail'), 'says nothing was created and why');
+check(str_contains($error, 'Update AdminBolt on this server') && !str_contains($error, 'another server'), 'says to update the panel, not to move the service');
 check(str_contains($error, 'API error (HTTP 422): email: The email has already been taken.'), 'keeps the panel reason');
 check($api->endpoints() === ['POST /api/resellers'] && Capsule::$writes === [], 'one create call, nothing stored');
 
