@@ -582,6 +582,48 @@ foreach([
     check(str_contains((string) error_of(fn() => Mover::undo(1)), $message) && $database->dump() === $dump, "the undo is refused, and changes nothing, when $what");
 }
 
+// An AdminBolt service that was on the server before the run can get its panel account only after it.
+/** Runs the move with these services added, then makes the change. */
+$runWith = function (array $services, array $values, ?callable $change = null): SqliteDatabase {
+    [$database] = mover_preview();
+    mover_insert('tblcustomfields', [20 => ['type' => 'product', 'relid' => 6, 'fieldname' => 'hostingAccountId|Hosting Account ID'], 21 => ['type' => 'product', 'relid' => 9, 'fieldname' => 'resellerId|Reseller ID']]);
+    mover_insert('tblproducts', [9 => ['type' => 'reselleraccount', 'name' => 'AdminBolt reseller', 'servertype' => 'AdminBolt']]);
+    mover_insert('tblhosting', array_map(fn(array $service) => $service + ['packageid' => 6, 'server' => 1, 'domainstatus' => 'Pending'], $services));
+    mover_insert('tblcustomfieldsvalues', $values);
+    mover_page(['step' => 'run', 'plan' => mover_fingerprint(mover_page(MOVER_CHOICES))]);
+    $change && $change();
+
+    return $database;
+};
+$account = fn(int $serviceId, int $fieldId = 20) => fn() => mover_insert('tblcustomfieldsvalues', [90 => ['fieldid' => $fieldId, 'relid' => $serviceId, 'value' => '42']]);
+
+foreach([
+    'a pending service got its account' => [[90 => []], [], $account(90)],
+    'a pending reseller service got its reseller' => [[90 => ['packageid' => 9]], [], $account(90, 21)],
+    'a terminated service got a new account' => [[90 => ['domainstatus' => 'Terminated']], [80 => ['fieldid' => 20, 'relid' => 90, 'value' => '41']], function (): void {
+        Capsule::table('tblcustomfieldsvalues')->where('id', 80)->update(['value' => '42']);
+        Capsule::table('tblhosting')->where('id', 90)->update(['domainstatus' => 'Active']);
+    }],
+] as $what => [$services, $values, $change])
+{
+    $database = $runWith($services, $values, $change);
+    $dump = $database->dump();
+    check(str_contains((string) error_of(fn() => Mover::undo(1)), 'Service #90 got its panel account after the run') && $database->dump() === $dump, "the undo is refused, and changes nothing, when $what");
+}
+
+foreach([
+    'it had its account before the run' => [[90 => ['domainstatus' => 'Active']], [80 => ['fieldid' => 20, 'relid' => 90, 'value' => '41']], null],
+    'it still has no account' => [[90 => []], [], null],
+    'it was terminated after it got one' => [[90 => []], [], function () use ($account): void {
+        $account(90)();
+        Capsule::table('tblhosting')->where('id', 90)->update(['domainstatus' => 'Terminated']);
+    }],
+] as $what => [$services, $values, $change])
+{
+    $runWith($services, $values, $change);
+    check(error_of(fn() => Mover::undo(1)) === null && $row('tblservers', 1)['type'] === 'cpanel', "an AdminBolt service from before the run does not stop the undo when $what");
+}
+
 // --- Errors in the middle --------------------------------------------------
 
 [$database, , $preview] = mover_preview();

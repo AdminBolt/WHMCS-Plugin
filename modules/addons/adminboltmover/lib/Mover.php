@@ -59,6 +59,7 @@ class Mover
             'removed_values' => [],
             'field_moves' => [],
             'services' => [],
+            'adminbolt_accounts' => self::adminBoltAccounts($serverId),
             'last_service' => (int) Capsule::table('tblhosting')->max('id'),
         ];
 
@@ -332,6 +333,15 @@ class Mover
                     $conflicts[] = 'Service #' . $service['id'] . ' was created on the server with the AdminBolt module.';
                 }
             }
+
+            // A service that had the module before the run can get its account only after it.
+            foreach(self::adminBoltAccounts($serverId) as $serviceId => $accountId)
+            {
+                if($accountId && $accountId !== ($journal['adminbolt_accounts'][$serviceId] ?? $accountId))
+                {
+                    $conflicts[] = 'Service #' . $serviceId . ' got its panel account after the run; give it another server or product first.';
+                }
+            }
         }
 
         foreach(Db::rows(Capsule::table('tblupgrades')->where('type', 'package')->where('status', 'Pending')) as $upgrade)
@@ -343,6 +353,20 @@ class Mover
         }
 
         return array_values(array_unique($conflicts));
+    }
+
+    /**
+     * The services of the server whose product uses the AdminBolt module.
+     *
+     * @return array<int, int> the stored account or reseller ID by service ID; 0 without one or when terminated
+     */
+    private static function adminBoltAccounts(int $serverId): array
+    {
+        $products = Db::rowsById(Capsule::table('tblproducts')->where('servertype', 'AdminBolt'));
+        $services = Db::rowsById(Capsule::table('tblhosting')->where('server', $serverId)->whereIn('packageid', array_keys($products)));
+        $ids = Planner::storedIds($products, array_filter($services, fn(array $service) => $service['domainstatus'] !== 'Terminated'));
+
+        return array_map(fn(array $service) => $ids[(int) $service['id']] ?? 0, $services);
     }
 
     private static function restore(int $serverId, array $journal): void
