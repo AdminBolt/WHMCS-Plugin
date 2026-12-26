@@ -115,7 +115,7 @@ class Mover
             {
                 self::clearValues([$idField], [$service['id']], $journal);
                 Capsule::table('tblcustomfieldsvalues')->insert(['fieldid' => $idField, 'relid' => $service['id'], 'value' => (string) $service['match']]);
-                $journal['services'][$service['id']] = ['old' => $productId, 'new' => $targetId, 'field' => $idField];
+                $journal['services'][$service['id']] = ['old' => $productId, 'new' => $targetId, 'field' => $idField, 'account' => $service['match']];
             }
         }
 
@@ -287,6 +287,28 @@ class Mover
         });
     }
 
+    /**
+     * @param array<int, array> $services the moved services of a journal
+     * @return array<int, int> the ID each of them has now in the field the run wrote, by service ID
+     */
+    private static function storedAccountIds(array $services): array
+    {
+        $ids = [];
+        $values = Capsule::table('tblcustomfieldsvalues')
+            ->whereIn('fieldid', array_values(array_unique(array_column($services, 'field'))))
+            ->whereIn('relid', array_keys($services));
+
+        foreach(Db::rows($values) as $value)
+        {
+            if((int) $value['fieldid'] === $services[$value['relid']]['field'])
+            {
+                $ids[(int) $value['relid']] = (int) $value['value'];
+            }
+        }
+
+        return $ids;
+    }
+
     /** What happened after the run that an undo would break. */
     private static function undoConflicts(int $serverId, array $journal): array
     {
@@ -300,10 +322,14 @@ class Mover
 
         $products = array_column(Db::rows(Capsule::table('tblproducts')), 'servertype', 'id');
         $copies = array_values($journal['copies']);
+        $accountIds = self::storedAccountIds($journal['services']);
 
         foreach(Db::rows(Capsule::table('tblhosting')->whereIn('id', array_keys($journal['services']))) as $service)
         {
             $moved = $journal['services'][$service['id']];
+            $accountId = $accountIds[$service['id']] ?? 0;
+            // A run made by an older version did not record the ID.
+            $accountBefore = $moved['account'] ?? $accountId;
 
             if((int) $service['packageid'] !== $moved['new'] || (int) $service['server'] !== $serverId)
             {
@@ -312,6 +338,11 @@ class Mover
             elseif(!isset($products[$moved['old']]))
             {
                 $conflicts[] = 'The old product #' . $moved['old'] . ' was deleted.';
+            }
+            // A terminated service has no account left, whatever ID is still stored.
+            elseif($service['domainstatus'] !== 'Terminated' && $accountId && $accountId !== $accountBefore)
+            {
+                $conflicts[] = 'Service #' . $service['id'] . ' got another panel account or reseller after the run (ID ' . $accountId . ' instead of ' . $accountBefore . '); terminate it first, or correct the ID if it is wrong.';
             }
         }
 
@@ -339,6 +370,11 @@ class Mover
             if(in_array((int) $upgrade['newvalue'], $copies, true))
             {
                 $conflicts[] = 'A pending upgrade of service #' . $upgrade['relid'] . ' leads to product #' . (int) $upgrade['newvalue'] . ', which the run created.';
+            }
+            // Once the server is a cPanel server again, the upgrade would put the service on the wrong module.
+            elseif(isset($journal['server']['type'], $journal['services'][$upgrade['relid']]) && ($products[(int) $upgrade['newvalue']] ?? '') === 'AdminBolt')
+            {
+                $conflicts[] = 'A pending upgrade of service #' . $upgrade['relid'] . ' leads to product #' . (int) $upgrade['newvalue'] . ', which uses the AdminBolt module; cancel it first.';
             }
         }
 
