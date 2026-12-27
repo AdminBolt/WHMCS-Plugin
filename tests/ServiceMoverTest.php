@@ -566,11 +566,56 @@ Capsule::table('tblcustomfieldsvalues')->where('id', 1)->update(['value' => 'edi
 Mover::undo(1);
 check($row('tblhosting', 101)['nextduedate'] === '2027-02-15' && $row('tblhosting', 101)['domainstatus'] === 'Suspended' && (int) $row('tblhosting', 101)['packageid'] === 1 && mover_values(101) == ['note' => 'edited', 'Colour' => 'a'], 'the undo keeps later billing changes and custom field values');
 
+/** Terminate and Create after the run: the service has a new panel account, and its ID in the field. */
+$createAgain = function (int $serviceId, string $oldId, string $newId): void {
+    Capsule::table('tblcustomfieldsvalues')->where('relid', $serviceId)->where('value', $oldId)->update(['value' => $newId]);
+};
+$upgradeTo = fn(int $productId, string $status = 'Pending') => mover_insert('tblupgrades', [2 => ['type' => 'package', 'relid' => 101, 'newvalue' => $productId . ',monthly', 'status' => $status]]);
+
+foreach([
+    'was terminated and still has its old ID stored' => fn() => Capsule::table('tblhosting')->where('id', 101)->update(['domainstatus' => 'Terminated']),
+    'was created again and terminated again' => function () use ($createAgain): void {
+        $createAgain(101, '11', '42');
+        Capsule::table('tblhosting')->where('id', 101)->update(['domainstatus' => 'Terminated']);
+    },
+    'has an empty ID field' => fn() => $createAgain(101, '11', ''),
+    'was created again, but the run did not record the IDs' => function () use ($createAgain, $row): void {
+        $createAgain(101, '11', '42');
+        $journal = json_decode($row('mod_adminboltmover_runs', 1)['journal'], true);
+        $journal['services'] = array_map(fn(array $moved) => array_diff_key($moved, ['account' => 0]), $journal['services']);
+        Capsule::table('mod_adminboltmover_runs')->where('id', 1)->update(['journal' => json_encode($journal)]);
+    },
+    'has a completed upgrade order to an AdminBolt product' => fn() => $upgradeTo(8, 'Completed'),
+    'has a pending upgrade to a product of another module' => fn() => $upgradeTo(7),
+] as $what => $change)
+{
+    mover_preview();
+    $runFirst();
+    $change();
+    check(error_of(fn() => Mover::undo(1)) === null && (int) $row('tblhosting', 101)['packageid'] === 1, "the undo goes through when a moved service $what");
+}
+
+// A server that had the AdminBolt module before the run keeps it after the undo.
+foreach(['a pending upgrade to an AdminBolt product does not stop the undo' => [fn() => $upgradeTo(8), null], 'a new panel account stops the undo' => [fn() => $createAgain(101, '11', '42'), 'Service #101 got another panel account']] as $what => [$change, $message])
+{
+    mover_preview();
+    Capsule::table('tblservers')->where('id', 1)->update(['type' => 'AdminBolt']);
+    mover_page(['step' => 'run', 'plan' => mover_fingerprint($secondRun())]);
+    $moved = (int) $row('tblhosting', 101)['packageid'] !== 1;
+    $change();
+    $error = error_of(fn() => Mover::undo(1));
+    check($moved && ($message === null ? $error === null : str_contains((string) $error, $message)), "on a server that already used the AdminBolt module, $what");
+}
+
 foreach([
     'a moved service has another product' => [fn() => Capsule::table('tblhosting')->where('id', 101)->update(['packageid' => 7]), 'Service #101 has another product'],
+    'a moved service was terminated and created again' => [fn() => $createAgain(101, '11', '42'), 'Service #101 got another panel account or reseller after the run (ID 42 instead of 11); terminate it first'],
+    'a moved reseller service was terminated and created again' => [fn() => $createAgain(106, '21', '43'), 'Service #106 got another panel account or reseller after the run (ID 43 instead of 21)'],
+    'a service moved to an existing product was terminated and created again' => [fn() => $createAgain(108, '18', '44'), 'Service #108 got another panel account or reseller after the run (ID 44 instead of 18)'],
     'a new service uses a copy' => [fn() => mover_insert('tblhosting', [200 => ['packageid' => $row('tblhosting', 101)['packageid'], 'server' => 1]]), 'Service #200 uses the product'],
     'a new service was created on the server' => [fn() => mover_insert('tblhosting', [201 => ['packageid' => 6, 'server' => 1]]), 'Service #201 was created on the server'],
     'an upgrade to a copy is pending' => [fn() => mover_insert('tblupgrades', [2 => ['type' => 'package', 'relid' => 101, 'newvalue' => $row('tblhosting', 104)['packageid'] . ',monthly', 'status' => 'Pending']]), 'A pending upgrade of service #101'],
+    'an upgrade of a moved service to another AdminBolt product is pending' => [fn() => $upgradeTo(8), 'A pending upgrade of service #101 leads to product #8, which uses the AdminBolt module; cancel it first'],
     'an old product was deleted' => [fn() => Capsule::table('tblproducts')->where('id', 1)->delete(), 'The old product #1 was deleted'],
     'the server was switched back by hand' => [fn() => Capsule::table('tblservers')->where('id', 1)->update(['type' => 'cpanel']), 'The server was deleted or uses another module'],
 ] as $what => [$change, $message])
