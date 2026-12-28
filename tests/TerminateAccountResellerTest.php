@@ -9,6 +9,7 @@ require_once __DIR__ . '/bootstrap.php';
 
 use ModulesGarden\AdminBolt\Actions\TerminateAccount;
 use ModulesGarden\AdminBolt\Api\ApiException;
+use WHMCS\Database\Capsule;
 
 tests_reset();
 
@@ -225,6 +226,79 @@ check(\ModulesGarden\AdminBolt\Api\AdminBolt::TIMEOUT_SECONDS < 300 && \ModulesG
 $GLOBALS['moduleLog'] = [];
 with_api(new TerminateAccount($resellerParams), $queuedApi(['id' => 7, 'termination_state' => 'delayed']))->execute();
 check(str_starts_with($GLOBALS['moduleLog'][0][2] ?? '', 'Termination of reseller #7 recorded, its background job is queued by the panel within a few minutes'), 'delayed wording: ' . ($GLOBALS['moduleLog'][0][2] ?? ''));
+
+// 18. Service #210 stores reseller ID 7. Who else stores it decides: the reader answers like the database,
+//     with the services of the servers the module asks about.
+$old = $resellerParams + ['serviceid' => 210, 'serverid' => 1, 'serverhostname' => 'panel.example.test'];
+$storedBy = fn(array $services) => function(string $table, array $wheres, string $operation) use ($services) {
+    if($table === 'tblservers' && $operation === 'get')
+    {
+        return [
+            (object) ['id' => 1, 'hostname' => 'panel.example.test'],
+            (object) ['id' => 2, 'hostname' => ' Panel.Example.test'],
+            (object) ['id' => 3, 'hostname' => 'other-panel.example.test'],
+        ];
+    }
+    check($table === 'tblcustomfieldsvalues' && $operation === 'get', "unexpected read: $operation $table");
+    check($wheres['tblcustomfields.type'] === 'product' && $wheres['tblcustomfields.fieldname'] === 'resellerId|%', 'only the Reseller ID field is read: ' . json_encode($wheres));
+
+    return array_map(fn(array $row) => (object) $row, array_values(array_filter($services, fn(array $row) => in_array($row['server'], $wheres['tblhosting.server'][1]))));
+};
+$service = fn(array $row = []) => $row + ['id' => 201, 'server' => 1, 'domainstatus' => 'Active', 'value' => '7'];
+$self = $service(['id' => 210, 'domainstatus' => 'Cancelled']);
+$panels = [
+    'new panel' => fn() => $queuedApi(['id' => 7, 'termination_state' => 'queued']),
+    'panel without the terminate endpoint' => fn() => $terminateApi($accounts),
+];
+
+// 18a. Another service that is not terminated stores the ID on the same panel: refused by name, only the reseller is read.
+$using = [
+    'Active' => [],
+    'Suspended' => ['domainstatus' => 'Suspended'],
+    'Pending' => ['domainstatus' => 'Pending'],
+    'Cancelled' => ['domainstatus' => 'Cancelled'],
+    'a second server entry with the same hostname' => ['server' => 2],
+    'a value with spaces' => ['value' => ' 7 '],
+];
+foreach($using as $label => $row)
+{
+    foreach($panels as $panel => $makeApi)
+    {
+        Capsule::reset();
+        Capsule::$reader = $storedBy([$self, $service($row)]);
+        $api = $makeApi();
+        $error = (string) error_of(fn() => with_api(new TerminateAccount($old), $api)->execute());
+        check(str_contains($error, 'service #201 (' . ($row['domainstatus'] ?? 'Active') . ')') && str_contains($error, 'reseller ID 7') && str_contains($error, 'Nothing was changed'), "$panel, reseller used by: $label: $error");
+        check($api->endpoints() === ['GET /api/resellers/7'] && Capsule::$writes === [], "$panel, only the reseller is read, used by: $label: " . json_encode($api->endpoints()));
+    }
+}
+
+// 18b. Nobody else uses the reseller: terminated as before.
+$free = [
+    'no other service' => [],
+    'a terminated service' => [$service(['domainstatus' => 'Terminated'])],
+    'the same ID on another panel' => [$service(['server' => 3])],
+    'another ID on the same panel' => [$service(['value' => '77']), $service(['id' => 202, 'value' => ''])],
+];
+foreach($free as $label => $services)
+{
+    Capsule::reset();
+    Capsule::$reader = $storedBy([$self, ...$services]);
+    $api = $panels['new panel']();
+    $result = null;
+    $error = error_of(function() use ($old, $api, &$result) { $result = with_api(new TerminateAccount($old), $api)->execute(); });
+    check($result === 'success' && $api->endpoints() === ['GET /api/resellers/7', 'POST /api/resellers/7/terminate'], "terminated with $label: $error " . json_encode($api->endpoints()));
+}
+
+// 18c. The check itself fails: nothing is terminated.
+Capsule::reset();
+Capsule::$reader = function(string $table) {
+    throw new Exception('database gone');
+};
+$api = $panels['new panel']();
+$error = error_of(fn() => with_api(new TerminateAccount($old), $api)->execute());
+check($error === 'database gone' && $api->endpoints() === ['GET /api/resellers/7'], 'an unreadable database stops the command: ' . $error);
+Capsule::reset();
 
 // 7. Shared product: unchanged single account deletion.
 $api = $terminateApi($accounts);
