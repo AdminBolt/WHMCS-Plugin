@@ -85,9 +85,10 @@ class CreateAccount extends AbstractAction
     }
 
     /**
-     * The panel keeps one reseller per e-mail address, and Create sends the
-     * client's e-mail. A client who already has a reseller on this panel
-     * therefore cannot get a second one; say so instead of the bare 422.
+     * Create sends the client's e-mail. An older AdminBolt keeps one reseller
+     * per e-mail address, so there a client who already has a reseller cannot
+     * get a second one until the server is updated; say so instead of the
+     * bare 422.
      */
     protected function withResellerEmailReason(callable $call): mixed
     {
@@ -103,7 +104,7 @@ class CreateAccount extends AbstractAction
             if($e->getHttpCode() === 422 && $taken)
             {
                 throw new Exception(sprintf(
-                    "The panel already has a reseller with the e-mail %s, and every panel reseller needs its own e-mail. Nothing was created. A client can have one reseller per AdminBolt server: use the existing reseller service or place this one on another server. (%s)",
+                    "The panel already has a reseller with the e-mail %s, and the AdminBolt version on this server does not let two resellers share an e-mail. Nothing was created. Update AdminBolt on this server, then run Create again. (%s)",
                     (string) ($this->params['clientsdetails']['email'] ?? ''),
                     $e->getPanelReason()
                 ), 0, $e);
