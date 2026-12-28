@@ -5,8 +5,9 @@
  * panel account with the service's domain and username. Scenario: Create for "shopb"
  * failed (username taken by another customer's "shopb"), so the service has
  * no ID; no command may touch the other customer's account. A match that another
- * service on the same panel already uses is refused. Every command that acts on
- * the account also checks the account's username.
+ * service on the same panel already uses, or can own, is refused. Every command
+ * that acts on the account also checks the account's username, and Terminate
+ * also checks a stored ID against the other services.
  * Run: php tests/SharedAccountLookupTest.php
  */
 
@@ -215,5 +216,96 @@ Capsule::$reader = function(string $table) {
 $api = $panel([$account]);
 $error = error_of(fn() => with_api(new TerminateAccount($old), $api)->execute());
 check($error === 'database gone' && $api->endpoints() === ['GET /api/hosting-accounts'] && Capsule::$writes === [], 'an unreadable database stops the command: ' . $error);
+
+// 9. The services themselves, stored ID or not: the reader answers with those of the servers and statuses the module asks about.
+$whmcs = fn(array $services) => function(string $table, array $wheres, string $operation) use ($services, $database) {
+    if($table === 'tblhosting' && $operation === 'get')
+    {
+        return array_map(fn(array $row) => (object) $row, array_values(array_filter(
+            $services,
+            fn(array $row) => in_array($row['server'], $wheres['server'][1]) && in_array($row['domainstatus'], $wheres['domainstatus'][1])
+        )));
+    }
+    return $database($services)($table, $wheres, $operation);
+};
+$other = fn(array $row = []) => $row + ['id' => 101, 'server' => 1, 'domainstatus' => 'Active', 'domain' => 'a.com', 'username' => 'aaa', 'value' => ''];
+$self = fn(array $row = []) => $other($row + ['id' => 110, 'domainstatus' => 'Cancelled']);
+
+// 9a. Neither service has an ID and #101 is live: every command on #110 names #101, reads the list only and saves nothing.
+foreach($commands as $name => $class)
+{
+    Capsule::reset();
+    Capsule::$reader = $whmcs([$other(), $self()]);
+    $api = $panel([$account]);
+    $error = (string) error_of(fn() => with_api(new $class($old), $api)->execute());
+    check(str_contains($error, 'service #101 (Active) has the same domain and username') && str_contains($error, 'Nothing was changed'), "$name names the live service without an ID: $error");
+    check($api->endpoints() === ['GET /api/hosting-accounts'], "$name does not touch the account of a live service without an ID: " . json_encode($api->endpoints()));
+    check(Capsule::$writes === [], "$name saves no ID a live service can own");
+}
+
+$live = [
+    'Suspended' => ['domainstatus' => 'Suspended'],
+    'a second server entry with the same hostname' => ['server' => 2],
+    'other letter case and spaces' => ['domain' => ' A.com ', 'username' => 'AAA '],
+];
+foreach($live as $label => $row)
+{
+    Capsule::reset();
+    Capsule::$reader = $whmcs([$other($row), $self()]);
+    $api = $panel([$account]);
+    $error = (string) error_of(fn() => with_api(new TerminateAccount($old), $api)->execute());
+    check(str_contains($error, 'service #101 ') && $api->endpoints() === ['GET /api/hosting-accounts'] && Capsule::$writes === [], "refused, live service without an ID: $label: $error");
+}
+
+// 9b. The live service without an ID is still recovered when no other live service has its domain and username.
+$notLive = [
+    'Cancelled' => ['domainstatus' => 'Cancelled'],
+    'Terminated' => ['domainstatus' => 'Terminated'],
+    'live on another panel' => ['server' => 3],
+    'live with another username' => ['username' => 'bbb'],
+    'live with another domain' => ['domain' => 'b.com'],
+];
+foreach($notLive as $label => $row)
+{
+    Capsule::reset();
+    Capsule::$reader = $whmcs([$other($row), $self(['domainstatus' => 'Active'])]);
+    $api = $panel([$account]);
+    $error = error_of(fn() => with_api(new SuspendAccount($old), $api)->execute());
+    check($error === null && $api->endpoints() === ['GET /api/hosting-accounts', 'GET /api/hosting-accounts/11', 'POST /api/hosting-accounts/11/suspend'], "live service recovered, the other one is $label: $error " . json_encode($api->endpoints()));
+    check(Capsule::$writes === [['insert', 'tblcustomfieldsvalues', [], ['fieldid' => 88, 'relid' => 110, 'value' => '11']]], "recovered ID saved, the other one is $label: " . json_encode(Capsule::$writes));
+}
+
+// 9c. #110 stores ID 11 and so does another service that is not terminated, or a live one without an ID has
+//     its domain and username: Terminate names it and only reads the account.
+$linked = array_replace($old, ['customfields' => ['hostingAccountId' => '11']]);
+$shared = [
+    'stored on an Active service' => ['value' => '11', 'domain' => 'moved.example.test'],
+    'stored on a Cancelled service' => ['value' => '11', 'domainstatus' => 'Cancelled'],
+    'live service without an ID' => [],
+];
+foreach($shared as $label => $row)
+{
+    Capsule::reset();
+    Capsule::$reader = $whmcs([$other($row), $self(['value' => '11'])]);
+    $api = $panel([$account]);
+    $error = (string) error_of(fn() => with_api(new TerminateAccount($linked), $api)->execute());
+    check(str_contains($error, 'service #101 ') && str_contains($error, 'hosting account ID 11') && str_contains($error, 'Nothing was changed'), "Terminate with a stored ID, $label: $error");
+    check($api->endpoints() === ['GET /api/hosting-accounts/11'] && Capsule::$writes === [], "Terminate with a stored ID only reads, $label: " . json_encode($api->endpoints()));
+}
+
+// 9d. Nobody else can own the stored account: Terminate works as before.
+$notShared = [
+    'stored on a terminated service' => ['value' => '11', 'domainstatus' => 'Terminated'],
+    'stored on another panel' => ['value' => '11', 'server' => 3],
+    'a cancelled service without an ID' => ['domainstatus' => 'Cancelled'],
+];
+foreach($notShared as $label => $row)
+{
+    Capsule::reset();
+    Capsule::$reader = $whmcs([$other($row), $self(['value' => '11'])]);
+    $api = $panel([$account]);
+    $error = error_of(fn() => with_api(new TerminateAccount($linked), $api)->execute());
+    check($error === null && $api->endpoints() === ['GET /api/hosting-accounts/11', 'DELETE /api/hosting-accounts/11'], "Terminate with a stored ID, $label: $error " . json_encode($api->endpoints()));
+}
 
 tests_done();

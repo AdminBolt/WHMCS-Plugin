@@ -193,7 +193,7 @@ abstract class AbstractAction
      * The hosting account ID stored on the service. When it is empty, it is
      * recovered only from a panel account whose domain and username both
      * equal the service's (case-insensitive), and only when exactly one
-     * account matches and no other service uses it; otherwise the command
+     * account matches and no other service can own it; otherwise the command
      * fails before any change, so it cannot reach another customer's account
      * with the same username.
      */
@@ -248,32 +248,61 @@ abstract class AbstractAction
     }
 
     /**
-     * Fails when another service on the same panel that is not terminated
-     * already stores this hosting account ID: an old service can have the
-     * domain and username of a live one, and Terminate on it would delete the
-     * live customer's account.
+     * Fails when another service on the same panel can be the owner of this
+     * hosting account: it stores the ID and is not terminated, or it is Active
+     * or Suspended with this service's domain and username (its own ID may
+     * never have been stored). An old service can have the domain and username
+     * of a live one, and Terminate on it would delete the live customer's
+     * account.
      */
-    private function assertAccountNotUsed(int $hostingAccountId): void
+    protected function assertAccountNotUsed(int $hostingAccountId): void
     {
-        $services = Capsule::table('tblcustomfieldsvalues')
+        $serviceId = (int) ($this->params['serviceid'] ?? 0);
+        $serverIds = $this->serverIdsOfSamePanel();
+
+        $storedIds = Capsule::table('tblcustomfieldsvalues')
             ->join('tblcustomfields', 'tblcustomfieldsvalues.fieldid', '=', 'tblcustomfields.id')
             ->join('tblhosting', 'tblcustomfieldsvalues.relid', '=', 'tblhosting.id')
             ->where('tblcustomfields.type', '=', 'product')
             ->where('tblcustomfields.fieldname', 'LIKE', 'hostingAccountId|%')
-            ->whereIn('tblhosting.server', $this->serverIdsOfSamePanel())
+            ->whereIn('tblhosting.server', $serverIds)
             ->get(['tblhosting.id', 'tblhosting.domainstatus', 'tblcustomfieldsvalues.value']);
 
-        foreach($services as $service)
+        foreach($storedIds as $service)
         {
             if((int) $service->value === $hostingAccountId
-                && (int) $service->id !== (int) ($this->params['serviceid'] ?? 0)
+                && (int) $service->id !== $serviceId
                 && $service->domainstatus !== 'Terminated')
             {
                 throw new Exception(sprintf(
-                    "This service has no AdminBolt hosting account ID, and service #%d (%s) already uses hosting account ID %d, the panel account with this service's domain and username. Nothing was changed. If the account belongs to this service, correct the Hosting Account ID field of both services; if not, this service has no panel account: change its status in WHMCS by hand.",
+                    "The command was stopped because service #%d (%s) already uses hosting account ID %d. Nothing was changed. If the account belongs to this service, clear the Hosting Account ID field of service #%d and correct its status; if not, this service has no panel account: make sure its Hosting Account ID field is empty and change its status in WHMCS by hand.",
                     $service->id,
                     $service->domainstatus,
-                    $hostingAccountId
+                    $hostingAccountId,
+                    $service->id
+                ));
+            }
+        }
+
+        $liveServices = Capsule::table('tblhosting')
+            ->whereIn('server', $serverIds)
+            ->whereIn('domainstatus', ['Active', 'Suspended'])
+            ->get(['id', 'domainstatus', 'domain', 'username']);
+
+        foreach($liveServices as $service)
+        {
+            if((int) $service->id !== $serviceId
+                && strcasecmp(trim((string) $service->domain), trim((string) ($this->params['domain'] ?? ''))) === 0
+                && strcasecmp(trim((string) $service->username), trim((string) ($this->params['username'] ?? ''))) === 0)
+            {
+                throw new Exception(sprintf(
+                    "The command was stopped because service #%d (%s) has the same domain and username as this service, so hosting account ID %d can be its account. Nothing was changed. If the account belongs to service #%d, enter %d in the Hosting Account ID field of that service, make sure the field of this service is empty and change this service's status in WHMCS by hand; if it belongs to this service, correct the status, domain or username of service #%d.",
+                    $service->id,
+                    $service->domainstatus,
+                    $hostingAccountId,
+                    $service->id,
+                    $hostingAccountId,
+                    $service->id
                 ));
             }
         }
