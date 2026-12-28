@@ -290,7 +290,7 @@ class Planner
     private function matches(): array
     {
         $services = $this->services + $this->servicesOfSamePanel();
-        $storedIds = $this->storedIds($services);
+        $storedIds = self::storedIds($this->products, $services);
         $matches = [];
         $claims = [];
 
@@ -351,13 +351,13 @@ class Planner
     }
 
     /** @return array<int, int> the account or reseller ID stored on services that use the AdminBolt module, by service ID */
-    private function storedIds(array $services): array
+    public static function storedIds(array $products, array $services): array
     {
         $fields = [];
 
         foreach(Db::rows(Capsule::table('tblcustomfields')->where('type', 'product')->orderBy('id')) as $field)
         {
-            $product = $this->products[(int) $field['relid']] ?? null;
+            $product = $products[(int) $field['relid']] ?? null;
 
             if($product && $product['servertype'] === 'AdminBolt' && trim(explode('|', (string) $field['fieldname'])[0]) === self::ID_FIELDS[self::kind($product)]['name'])
             {
