@@ -193,8 +193,9 @@ abstract class AbstractAction
      * The hosting account ID stored on the service. When it is empty, it is
      * recovered only from a panel account whose domain and username both
      * equal the service's (case-insensitive), and only when exactly one
-     * account matches; otherwise the command fails before any change, so it
-     * cannot reach another customer's account with the same username.
+     * account matches and no other service uses it; otherwise the command
+     * fails before any change, so it cannot reach another customer's account
+     * with the same username.
      */
     protected function getHostingAccountId(): int
     {
@@ -240,9 +241,62 @@ abstract class AbstractAction
             ));
         }
 
+        $this->assertAccountNotUsed($matches[0]);
         $this->saveCustomFieldValue('hostingAccountId', $matches[0]);
 
         return $matches[0];
+    }
+
+    /**
+     * Fails when another service on the same panel that is not terminated
+     * already stores this hosting account ID: an old service can have the
+     * domain and username of a live one, and Terminate on it would delete the
+     * live customer's account.
+     */
+    private function assertAccountNotUsed(int $hostingAccountId): void
+    {
+        $services = Capsule::table('tblcustomfieldsvalues')
+            ->join('tblcustomfields', 'tblcustomfieldsvalues.fieldid', '=', 'tblcustomfields.id')
+            ->join('tblhosting', 'tblcustomfieldsvalues.relid', '=', 'tblhosting.id')
+            ->where('tblcustomfields.type', '=', 'product')
+            ->where('tblcustomfields.fieldname', 'LIKE', 'hostingAccountId|%')
+            ->whereIn('tblhosting.server', $this->serverIdsOfSamePanel())
+            ->get(['tblhosting.id', 'tblhosting.domainstatus', 'tblcustomfieldsvalues.value']);
+
+        foreach($services as $service)
+        {
+            if((int) $service->value === $hostingAccountId
+                && (int) $service->id !== (int) ($this->params['serviceid'] ?? 0)
+                && $service->domainstatus !== 'Terminated')
+            {
+                throw new Exception(sprintf(
+                    "This service has no AdminBolt hosting account ID, and service #%d (%s) already uses hosting account ID %d, the panel account with this service's domain and username. Nothing was changed. If the account belongs to this service, correct the Hosting Account ID field of both services; if not, this service has no panel account: change its status in WHMCS by hand.",
+                    $service->id,
+                    $service->domainstatus,
+                    $hostingAccountId
+                ));
+            }
+        }
+    }
+
+    /**
+     * Hosting account IDs are local to each panel, and WHMCS can have several
+     * server entries for one panel: those with the same hostname.
+     */
+    private function serverIdsOfSamePanel(): array
+    {
+        $hostname = trim((string) ($this->params['serverhostname'] ?? ''));
+        $serverIds = [(int) ($this->params['serverid'] ?? 0)];
+
+        foreach(Capsule::table('tblservers')->get(['id', 'hostname']) as $server)
+        {
+            if(strcasecmp(trim((string) $server->hostname), $hostname) === 0)
+            {
+                $serverIds[] = (int) $server->id;
+            }
+        }
+
+        return array_values(array_unique($serverIds));
     }
 
     /**

@@ -12,23 +12,36 @@ namespace WHMCS\Database {
     /**
      * In-memory stand-in for the WHMCS query builder. Reads go to
      * Capsule::$reader (table, conditions, operation); writes are recorded in
-     * Capsule::$writes.
+     * Capsule::$writes. A test that needs a real database sets
+     * Capsule::$database (tests/database.php), which then answers everything.
      */
     class Capsule
     {
         /** @var callable|null */
         public static $reader = null;
         public static array $writes = [];
+        public static ?object $database = null;
 
-        public static function table(string $table): \TestQuery
+        public static function table(string $table): object
         {
-            return new \TestQuery($table);
+            return self::$database ? self::$database->table($table) : new \TestQuery($table);
+        }
+
+        public static function connection(): object
+        {
+            return self::$database;
+        }
+
+        public static function schema(): object
+        {
+            return self::$database->schema();
         }
 
         public static function reset(): void
         {
             self::$reader = null;
             self::$writes = [];
+            self::$database = null;
         }
     }
 }

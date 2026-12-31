@@ -50,6 +50,28 @@ Create a new product and set the **Product Type** to **Reseller Hosting**. In th
 
 The module automatically creates a custom field named `resellerId|Reseller ID`. This field stores the reseller identifier used internally by AdminBolt and should typically remain hidden from the client.
 
+## Moving Services from the cPanel Module
+
+After a cPanel server is converted in place to AdminBolt, or its accounts are migrated to one, the products and services in WHMCS still use the cPanel module. The **AdminBolt Service Mover** addon moves the services of one server to the AdminBolt module. It is part of the package, in `modules/addons/adminboltmover`, and needs PHP 8.0 or newer and the server module.
+
+1. Back up the WHMCS database.
+2. In WHMCS open **Configuration -> System Settings -> Addon Modules**, activate **AdminBolt Service Mover**, and under **Access Control** tick the administrator roles that may open it. Nobody else can.
+3. Open **Addons -> AdminBolt Service Mover**, choose the server, and enter its hostname, port and an **administrator** API key and secret. A server that already uses the AdminBolt module can keep its saved settings.
+4. For each cPanel product used on the server choose **Create a copy that uses the AdminBolt module** or **Use an existing AdminBolt product**. The page proposes the AdminBolt plan with the name of the product's cPanel package, and says when the server has no such plan. cPanel products that an upgrade path leads to are listed too, so that the path can lead to a copy.
+5. Check the preview. It lists every service of the server with its old and new product, the hosting account ID or reseller ID, and what is not moved. Nothing has been written up to here.
+6. Confirm. All changes are written together or not at all. When something changed since the preview, nothing is written and a new preview is shown.
+
+What to know:
+
+* A hosting service is matched by domain and user name, a reseller service by user name, and only when exactly one account or reseller on the server matches. Check a reseller marked in the preview because its e-mail address differs from the client's. Services without a match and terminated services stay as they are; correct them and run the addon again for the same server. When several services use the same account, only the one that is active or suspended can get it, and none when that one was already moved.
+* Services on other servers, and the original products, are not changed. Amounts, due dates and statuses of the services are not written.
+* A copy keeps the name, prices, configurable options, custom fields, downloads, translations, addons, upgrade paths and promotions of the original. It is hidden from the order form; clear **Hidden** on the product to sell it. Its server group holds AdminBolt servers only.
+* A copy does not keep usage billing metrics, bundles, cross-sell recommendations and module event actions, or the cPanel module settings other than the plan and SSH access. An existing AdminBolt product is not changed, and the preview lists what it lacks.
+* While other cPanel products still use a server group with the moved server, WHMCS can place their new orders on it. The preview names these groups; take the server out of them.
+* Nothing is changed in the panel. **Change Package** on a moved service applies the plan and the SSH setting of its new product.
+
+The last run can be undone on the same page. The services get their previous products and custom fields back, the server its previous settings, and the copies are deleted; billing changes made after the run stay. The undo is refused, with the reason, when something would break, for example when a new service uses a copy.
+
 ## Client Area
 
 ### Shared Hosting
